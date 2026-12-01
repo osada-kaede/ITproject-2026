@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import path from 'path';
 import { pool } from './db';
+import { aiV2Router } from './src/apps/ai/v2/aiV2Router';
 
 const app = express(); // Expressアプリケーションを作成
 const port: number = 3000; // ローカルで使用するポート番号
@@ -10,7 +11,9 @@ const port: number = 3000; // ローカルで使用するポート番号
 // Expressの基本設定
 // ------------------------------
 app.use(express.urlencoded({ extended: true })); // フォームから送信されたデータを受け取れるようにする
+app.use(express.json({ limit: '16kb' }));
 app.use(express.static(path.join(process.cwd(), 'public'))); // CSSや画像などの静的ファイルを公開する
+app.use('/api/ai/v2', aiV2Router);
 app.set('view engine', 'ejs'); // テンプレートエンジンにEJSを設定
 app.set('views', path.join(process.cwd(), 'views')); // EJSファイルを保存するフォルダーを指定
 
@@ -36,6 +39,13 @@ app.get('/api/db-check', async (_req, res) => {
     console.error('DB接続確認に失敗しました', error);
     res.status(503).json({ status: 'error', database: 'unavailable' });
   }
+});
+
+app.get('/ai/v2', (_req: Request, res: Response): void => {
+  res.render('ai/v2/index');
+});
+app.get('/ai/v2/', (_req: Request, res: Response): void => {
+  res.render('ai/v2/index');
 });
 
 // ------------------------------

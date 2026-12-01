@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI質問アプリ V2</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f4f6f9;
+      color: #1e293b;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      min-height: 100vh;
+    }
+    .sidebar {
+      background: #ffffff;
+      border-right: 1px solid #e2e8f0;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .sidebar h1 {
+      font-size: 18px;
+      margin: 0;
+    }
+    .new-conv-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .new-conv-form input {
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 14px;
+    }
+    button {
+      padding: 8px 12px;
+      border: none;
+      border-radius: 6px;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) {
+      background: #1d4ed8;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .conv-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow-y: auto;
+    }
+    .conv-item {
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid #e2e8f0;
+      background: #f8fafc;
+      cursor: pointer;
+      word-break: break-word;
+    }
+    .conv-item.active {
+      background: #eff6ff;
+      border-color: #2563eb;
+      font-weight: 600;
+    }
+    .main {
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 900px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .current-title {
+      font-size: 20px;
+      font-weight: 700;
+      margin: 0;
+    }
+    .turns-box {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 16px;
+      min-height: 320px;
+      max-height: 60vh;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .turn {
+      border-bottom: 1px solid #f1f5f9;
+      padding-bottom: 12px;
+    }
+    .turn:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+    .msg-user {
+      font-weight: 600;
+      color: #0f172a;
+      margin-bottom: 6px;
+      white-space: pre-wrap;
+    }
+    .msg-ai {
+      color: #334155;
+      background: #f8fafc;
+      padding: 10px 12px;
+      border-radius: 6px;
+      white-space: pre-wrap;
+    }
+    .prompt-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .prompt-form textarea {
+      width: 100%;
+      min-height: 90px;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 14px;
+      font-family: inherit;
+      resize: vertical;
+    }
+    .status-msg {
+      min-height: 20px;
+      font-size: 13px;
+      color: #dc2626;
+      white-space: pre-wrap;
+    }
+    @media (max-width: 720px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <h1>AI質問アプリ V2</h1>
+
+      <form id="createConvForm" class="new-conv-form">
+        <label for="convTitleInput">新しい会話名</label>
+        <input
+          id="convTitleInput"
+          type="text"
+          maxlength="50"
+          placeholder="例: TypeScriptの質問"
+          required
+        >
+        <button id="createConvBtn" type="submit">会話を作成</button>
+      </form>
+
+      <div>
+        <div style="font-size: 13px; font-weight: 600; color: #64748b; margin-bottom: 8px;">
+          会話一覧
+        </div>
+        <ul id="convList" class="conv-list"></ul>
+      </div>
+    </aside>
+
+    <main class="main">
+      <h2 id="currentConvTitle" class="current-title">会話を選択または作成してください</h2>
+      <div id="statusMsg" class="status-msg"></div>
+
+      <div id="turnsBox" class="turns-box"></div>
+
+      <form id="sendPromptForm" class="prompt-form">
+        <label for="promptInput">質問を入力</label>
+        <textarea
+          id="promptInput"
+          maxlength="2000"
+          placeholder="ここに質問を入力してください"
+          disabled
+        ></textarea>
+        <div>
+          <button id="sendPromptBtn" type="submit" disabled>送信</button>
+        </div>
+      </form>
+    </main>
+  </div>
+
+  <script src="/ai/v2/ai-v2.js"></script>
+</body>
+</html>
