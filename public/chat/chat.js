@@ -11,9 +11,13 @@
   const fullPanelEl = document.getElementById('full-panel');
   const fullMessageEl = document.getElementById('full-message');
   const retryJoinBtn = document.getElementById('retry-join-btn');
+  const leftPanelEl = document.getElementById('left-panel');
+  const rejoinBtn = document.getElementById('rejoin-btn');
+  const leaveBtn = document.getElementById('leave-btn');
   const chatAreaEl = document.getElementById('chat-area');
   const presenceInfoEl = document.getElementById('presence-info');
   const messageListEl = document.getElementById('message-list');
+  const typingBarEl = document.getElementById('typing-bar');
   const chatFormEl = document.getElementById('chat-form');
   const usernameInputEl = document.getElementById('username-input');
   const commentInputEl = document.getElementById('comment-input');
@@ -23,11 +27,17 @@
   const desktopNotifyBtn = document.getElementById('desktop-notify-btn');
 
   let isJoined = false;
+  let isManuallyLeft = false;
   let isSending = false;
   let unreadCount = 0;
   let soundEnabled = localStorage.getItem('chat_sound_enabled') !== 'false';
+  let isCurrentlyTyping = false;
+  let typingStopTimer = null;
+
   const renderedIds = new Set();
   const mySentIds = new Set();
+  // socketId -> { username, expiresAt }
+  const typingUsers = new Map();
 
   // 保存されたユーザー名を復元
   const savedUsername = localStorage.getItem('chat_username');
@@ -86,7 +96,7 @@
       osc.start(now);
       osc.stop(now + 0.26);
     } catch {
-      // 自動再生制限などで鳴らせない場合は無視
+      // 自動再生制限時は無視
     }
   }
 
@@ -150,6 +160,54 @@
     charCounterEl.textContent = `${len} / ${maxComment}`;
   }
   updateCharCounter();
+
+  // タイピング中表示の再描画
+  function renderTypingBar() {
+    const now = Date.now();
+    for (const [sid, info] of typingUsers.entries()) {
+      if (info.expiresAt <= now) {
+        typingUsers.delete(sid);
+      }
+    }
+
+    if (typingUsers.size === 0) {
+      typingBarEl.innerHTML = '';
+      return;
+    }
+
+    const names = Array.from(typingUsers.values()).map((v) => `${v.username}さん`);
+    const label =
+      names.length <= 2
+        ? `${names.join('、')}が入力中`
+        : `${names.slice(0, 2).join('、')}ほか${names.length - 2}名が入力中`;
+
+    typingBarEl.innerHTML = '';
+    const dots = document.createElement('span');
+    dots.className = 'typing-dots';
+    dots.innerHTML = '<span></span><span></span><span></span>';
+
+    const textSpan = document.createElement('span');
+    textSpan.textContent = label;
+
+    typingBarEl.appendChild(dots);
+    typingBarEl.appendChild(textSpan);
+  }
+
+  setInterval(renderTypingBar, 1000);
+
+  // 入退室システムメッセージの追加
+  function appendSystemMessage(text) {
+    if (!text) return;
+    const emptyEl = messageListEl.querySelector('.empty-state');
+    if (emptyEl) emptyEl.remove();
+
+    const row = document.createElement('div');
+    row.className = 'system-row';
+    row.textContent = text;
+    messageListEl.appendChild(row);
+
+    messageListEl.scrollTop = messageListEl.scrollHeight;
+  }
 
   function appendMessage(item, options = { notify: false }) {
     if (!item || typeof item.id !== 'number') return;
@@ -224,13 +282,28 @@
     transports: ['websocket', 'polling'],
   });
 
+  function emitTypingState(isTyping) {
+    if (!socket.connected || !isJoined) return;
+    if (isCurrentlyTyping === isTyping) return;
+    isCurrentlyTyping = isTyping;
+    socket.emit('chat:typing', {
+      username: usernameInputEl.value.trim() || 'ゲスト',
+      isTyping,
+    });
+  }
+
   function joinRoom() {
     clearError();
+    isManuallyLeft = false;
+    leftPanelEl.style.display = 'none';
     setStatus('connecting', '入室処理中...');
-    socket.emit('chat:join', { roomId }, (res) => {
+
+    const username = usernameInputEl.value.trim() || 'ゲスト';
+    socket.emit('chat:join', { roomId, username }, (res) => {
       if (!res || !res.ok) {
         isJoined = false;
         chatAreaEl.style.display = 'none';
+        leaveBtn.style.display = 'none';
         if (res && res.reason === 'FULL') {
           setStatus('error', '満席のため待機中');
           fullMessageEl.textContent =
@@ -245,8 +318,12 @@
       }
 
       isJoined = true;
+      typingUsers.clear();
+      renderTypingBar();
       fullPanelEl.style.display = 'none';
+      leftPanelEl.style.display = 'none';
       chatAreaEl.style.display = 'flex';
+      leaveBtn.style.display = 'inline-flex';
       sendBtnEl.disabled = false;
       setStatus('connected', '接続中');
       updatePresence(res.memberCount, res.maxMembers);
@@ -255,13 +332,19 @@
   }
 
   socket.on('connect', () => {
-    joinRoom();
+    if (!isManuallyLeft) {
+      joinRoom();
+    }
   });
 
   socket.on('disconnect', () => {
     isJoined = false;
+    isCurrentlyTyping = false;
     sendBtnEl.disabled = true;
-    setStatus('error', '切断・再接続中...');
+    leaveBtn.style.display = 'none';
+    if (!isManuallyLeft) {
+      setStatus('error', '切断・再接続中...');
+    }
   });
 
   socket.on('connect_error', () => {
@@ -275,10 +358,58 @@
     updatePresence(payload.memberCount, payload.maxMembers);
   });
 
+  socket.on('chat:system', (payload) => {
+    if (!isJoined || !payload || payload.roomId !== roomId) return;
+    appendSystemMessage(payload.text);
+  });
+
+  socket.on('chat:typing', (payload) => {
+    if (!isJoined || !payload || payload.roomId !== roomId) return;
+    if (!payload.socketId || payload.socketId === socket.id) return;
+
+    if (payload.isTyping) {
+      typingUsers.set(payload.socketId, {
+        username: payload.username || 'ゲスト',
+        expiresAt: Date.now() + 3500,
+      });
+    } else {
+      typingUsers.delete(payload.socketId);
+    }
+    renderTypingBar();
+  });
+
   socket.on('chat:message', (payload) => {
     if (!isJoined || !payload || !payload.item) return;
     if (payload.item.room_id !== roomId) return;
     appendMessage(payload.item, { notify: true });
+  });
+
+  // 退室ボタン押下
+  leaveBtn.addEventListener('click', () => {
+    if (!isJoined) return;
+    emitTypingState(false);
+    isManuallyLeft = true;
+    isJoined = false;
+    leaveBtn.style.display = 'none';
+    chatAreaEl.style.display = 'none';
+    fullPanelEl.style.display = 'none';
+    leftPanelEl.style.display = 'block';
+    typingUsers.clear();
+    renderTypingBar();
+    setStatus('disconnected', '退室済み');
+    presenceInfoEl.textContent = '';
+
+    socket.emit('chat:leave');
+  });
+
+  // 再入室ボタン押下
+  rejoinBtn.addEventListener('click', () => {
+    if (!socket.connected) {
+      isManuallyLeft = false;
+      socket.connect();
+    } else {
+      joinRoom();
+    }
   });
 
   soundToggleBtn.addEventListener('click', () => {
@@ -308,7 +439,21 @@
     }
   });
 
-  commentInputEl.addEventListener('input', updateCharCounter);
+  commentInputEl.addEventListener('input', () => {
+    updateCharCounter();
+
+    const hasText = commentInputEl.value.trim().length > 0;
+    if (hasText) {
+      emitTypingState(true);
+      clearTimeout(typingStopTimer);
+      typingStopTimer = setTimeout(() => {
+        emitTypingState(false);
+      }, 2500);
+    } else {
+      clearTimeout(typingStopTimer);
+      emitTypingState(false);
+    }
+  });
 
   // Ctrl+Enter / Cmd+Enter で送信
   commentInputEl.addEventListener('keydown', (e) => {
@@ -323,6 +468,9 @@
     if (!isJoined || isSending) return;
 
     clearError();
+    clearTimeout(typingStopTimer);
+    emitTypingState(false);
+
     const username = usernameInputEl.value;
     const comment = commentInputEl.value;
 
