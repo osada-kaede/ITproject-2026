@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>リアルタイムチャット</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      max-width: 720px;
+      margin: 24px auto;
+      padding: 0 16px;
+      line-height: 1.6;
+      color: #222;
+    }
+    .header-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #ddd;
+      padding-bottom: 8px;
+      margin-bottom: 16px;
+    }
+    .status-banner {
+      padding: 8px 12px;
+      border-radius: 4px;
+      background: #f0f4f8;
+      margin-bottom: 12px;
+      font-size: 0.9rem;
+    }
+    .status-banner.error {
+      background: #fdecea;
+      color: #b71c1c;
+      border: 1px solid #f5c6cb;
+    }
+    .full-panel {
+      display: none;
+      padding: 20px;
+      border: 2px solid #d32f2f;
+      background: #fff8f8;
+      border-radius: 6px;
+      margin: 16px 0;
+    }
+    .message-list {
+      border: 1px solid #ccc;
+      border-radius: 6px;
+      padding: 12px;
+      height: 360px;
+      overflow-y: auto;
+      background: #fafafa;
+      margin-bottom: 16px;
+    }
+    .message-item {
+      border-bottom: 1px solid #eee;
+      padding: 8px 0;
+    }
+    .message-item:last-child {
+      border-bottom: none;
+    }
+    .message-meta {
+      font-size: 0.85rem;
+      color: #555;
+    }
+    .message-user {
+      font-weight: bold;
+      color: #111;
+      margin-right: 8px;
+    }
+    .message-comment {
+      margin-top: 4px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .form-row {
+      margin-bottom: 10px;
+    }
+    .form-row label {
+      display: block;
+      font-weight: bold;
+      margin-bottom: 4px;
+    }
+    .form-row input,
+    .form-row textarea {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px;
+      font-size: 1rem;
+    }
+    button {
+      padding: 8px 16px;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body data-room-id="<%= roomId %>" data-max-members="<%= maxRoomMembers %>">
+  <div class="header-bar">
+    <h1>リアルタイムチャット（ルーム: <%= roomId %>）</h1>
+    <a href="/">TOPへ戻る</a>
+  </div>
+
+  <div id="connection-status" class="status-banner">サーバーへ接続中...</div>
+  <div id="error-banner" class="status-banner error" style="display: none;"></div>
+
+  <!-- 満席時のアクセス制限パネル -->
+  <div id="full-panel" class="full-panel">
+    <h2>現在満席のため入室できません</h2>
+    <p id="full-message">このチャットルームは定員（最大<%= maxRoomMembers %>名）に達しています。空きが出るまで履歴の閲覧や投稿はできません。</p>
+    <button type="button" id="retry-join-btn">再入室を試す</button>
+  </div>
+
+  <!-- 入室後に表示するチャット本体 -->
+  <div id="chat-area" style="display: none;">
+    <p id="presence-info">参加人数: - / <%= maxRoomMembers %> 名</p>
+
+    <div id="message-list" class="message-list" aria-live="polite"></div>
+
+    <form id="chat-form">
+      <div class="form-row">
+        <label for="username-input">ユーザー名（1〜<%= maxUsernameLength %>文字）</label>
+        <input
+          type="text"
+          id="username-input"
+          name="username"
+          maxlength="<%= maxUsernameLength %>"
+          required
+          placeholder="例: たろう"
+        />
+      </div>
+      <div class="form-row">
+        <label for="comment-input">コメント（1〜<%= maxCommentLength %>文字）</label>
+        <textarea
+          id="comment-input"
+          name="comment"
+          rows="3"
+          maxlength="<%= maxCommentLength %>"
+          required
+          placeholder="メッセージを入力してください"
+        ></textarea>
+      </div>
+      <button type="submit" id="send-btn">送信</button>
+    </form>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/chat/chat.js"></script>
+</body>
+</html>

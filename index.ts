@@ -1,10 +1,13 @@
 import express, { Request, Response } from 'express';
+import { createServer } from 'http';
 import path from 'path';
 import { pool } from './db';
 import { aiV2Router } from './src/apps/ai/v2/aiV2Router';
+import { chatApiRouter, chatPageRouter } from './src/apps/chat/chatRouter';
+import { initChatSocket } from './src/apps/chat/chatService';
 
 const app = express(); // Expressアプリケーションを作成
-const port: number = 3000; // ローカルで使用するポート番号
+const port: number = Number(process.env.PORT) || 3000; // ローカルで使用するポート番号
 
 
 // ------------------------------
@@ -14,6 +17,7 @@ app.use(express.urlencoded({ extended: true })); // フォームから送信さ�
 app.use(express.json({ limit: '16kb' }));
 app.use(express.static(path.join(process.cwd(), 'public'))); // CSSや画像などの静的ファイルを公開する
 app.use('/api/ai/v2', aiV2Router);
+app.use('/api/chat', chatApiRouter);
 app.set('view engine', 'ejs'); // テンプレートエンジンにEJSを設定
 app.set('views', path.join(process.cwd(), 'views')); // EJSファイルを保存するフォルダーを指定
 
@@ -48,11 +52,15 @@ app.get('/ai/v2/', (_req: Request, res: Response): void => {
   res.render('ai/v2/index');
 });
 
-// ------------------------------
-// サーバー起動
-// ------------------------------
+// チャット画面ルーティング
+app.use('/chat', chatPageRouter);
 
+// ------------------------------
+// サーバー起動（HTTP + Socket.IO）
+// ------------------------------
+const httpServer = createServer(app);
+initChatSocket(httpServer);
 
-app.listen(port, (): void => {
+httpServer.listen(port, (): void => {
   console.log(`Server started: http://localhost:${port}`);
 });
