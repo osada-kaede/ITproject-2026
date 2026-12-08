@@ -25,7 +25,7 @@ app.set('views', path.join(process.cwd(), 'views')); // EJSファイルを保存
 
 // 「/」にアクセスされたときの処理
 app.get('/', (req: Request, res: Response): void => {
-  res.send('20261124 Hello World! test');
+  res.send('20261208 Hello World! test');
 });
 
 app.get('/api/db-check', async (_req, res) => {
