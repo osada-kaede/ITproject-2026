@@ -1,7 +1,11 @@
 (() => {
   const roomId = document.body.dataset.roomId || 'general';
   const maxMembers = Number(document.body.dataset.maxMembers || '5');
+  const maxComment = Number(document.body.dataset.maxComment || '200');
+  const baseTitle = `リアルタイムチャット (${roomId})`;
+  document.title = baseTitle;
 
+  const statusDotEl = document.getElementById('status-dot');
   const connectionStatusEl = document.getElementById('connection-status');
   const errorBannerEl = document.getElementById('error-banner');
   const fullPanelEl = document.getElementById('full-panel');
@@ -13,11 +17,113 @@
   const chatFormEl = document.getElementById('chat-form');
   const usernameInputEl = document.getElementById('username-input');
   const commentInputEl = document.getElementById('comment-input');
+  const charCounterEl = document.getElementById('char-counter');
   const sendBtnEl = document.getElementById('send-btn');
+  const soundToggleBtn = document.getElementById('sound-toggle-btn');
+  const desktopNotifyBtn = document.getElementById('desktop-notify-btn');
 
   let isJoined = false;
   let isSending = false;
+  let unreadCount = 0;
+  let soundEnabled = localStorage.getItem('chat_sound_enabled') !== 'false';
   const renderedIds = new Set();
+  const mySentIds = new Set();
+
+  // 保存されたユーザー名を復元
+  const savedUsername = localStorage.getItem('chat_username');
+  if (savedUsername) {
+    usernameInputEl.value = savedUsername;
+  }
+
+  // 通知音ボタンの初期表示
+  function updateSoundButtonUI() {
+    soundToggleBtn.classList.toggle('active', soundEnabled);
+    soundToggleBtn.innerHTML = soundEnabled
+      ? '🔔 <span class="btn-label">通知音ON</span>'
+      : '🔕 <span class="btn-label">通知音OFF</span>';
+  }
+  updateSoundButtonUI();
+
+  // デスクトップ通知ボタンの初期表示
+  function updateDesktopNotifyUI() {
+    if (!('Notification' in window)) {
+      desktopNotifyBtn.style.display = 'none';
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      desktopNotifyBtn.classList.add('active');
+      desktopNotifyBtn.innerHTML = '✅ <span class="btn-label">通知ON</span>';
+    } else if (Notification.permission === 'denied') {
+      desktopNotifyBtn.classList.remove('active');
+      desktopNotifyBtn.innerHTML = '🚫 <span class="btn-label">通知ブロック</span>';
+    } else {
+      desktopNotifyBtn.classList.remove('active');
+      desktopNotifyBtn.innerHTML = '💬 <span class="btn-label">通知許可</span>';
+    }
+  }
+  updateDesktopNotifyUI();
+
+  // Web Audio API で軽やかな通知音を鳴らす
+  function playNotificationSound() {
+    if (!soundEnabled) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.08);
+
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    } catch {
+      // 自動再生制限などで鳴らせない場合は無視
+    }
+  }
+
+  // デスクトップ通知を送る
+  function sendDesktopNotification(item) {
+    if (!('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+    if (!document.hidden) return;
+
+    try {
+      const n = new Notification(`${item.username} (${roomId})`, {
+        body: item.comment,
+        tag: `chat-${roomId}`,
+      });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+      };
+    } catch {
+      // 環境制約時は無視
+    }
+  }
+
+  // タブがアクティブに戻ったら未読カウントをリセット
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      unreadCount = 0;
+      document.title = baseTitle;
+    }
+  });
+
+  function setStatus(state, text) {
+    statusDotEl.className = 'status-dot';
+    if (state === 'connected') statusDotEl.classList.add('connected');
+    if (state === 'error') statusDotEl.classList.add('error');
+    connectionStatusEl.textContent = text;
+  }
 
   function showError(message) {
     errorBannerEl.textContent = message;
@@ -30,24 +136,34 @@
   }
 
   function updatePresence(count, max) {
-    presenceInfoEl.textContent = `参加人数: ${count} / ${max} 名`;
+    presenceInfoEl.textContent = `・参加 ${count} / ${max}名`;
   }
 
-  function formatDateTime(isoString) {
+  function formatTime(isoString) {
     const date = new Date(isoString);
-    if (Number.isNaN(date.getTime())) {
-      return '';
-    }
-    return date.toLocaleString('ja-JP');
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
   }
 
-  function appendMessage(item) {
+  function updateCharCounter() {
+    const len = Array.from(commentInputEl.value).length;
+    charCounterEl.textContent = `${len} / ${maxComment}`;
+  }
+  updateCharCounter();
+
+  function appendMessage(item, options = { notify: false }) {
     if (!item || typeof item.id !== 'number') return;
     if (renderedIds.has(item.id)) return;
     renderedIds.add(item.id);
 
+    const emptyEl = messageListEl.querySelector('.empty-state');
+    if (emptyEl) emptyEl.remove();
+
+    const currentName = usernameInputEl.value.trim();
+    const isMine = mySentIds.has(item.id) || (currentName !== '' && item.username === currentName);
+
     const row = document.createElement('div');
-    row.className = 'message-item';
+    row.className = isMine ? 'message-row mine' : 'message-row';
 
     const meta = document.createElement('div');
     meta.className = 'message-meta';
@@ -57,33 +173,50 @@
     userSpan.textContent = item.username;
 
     const timeSpan = document.createElement('span');
-    timeSpan.textContent = formatDateTime(item.created_at);
+    timeSpan.textContent = formatTime(item.created_at);
 
     meta.appendChild(userSpan);
     meta.appendChild(timeSpan);
 
-    const commentDiv = document.createElement('div');
-    commentDiv.className = 'message-comment';
-    commentDiv.textContent = item.comment;
+    const bubble = document.createElement('div');
+    bubble.className = 'message-bubble';
+    bubble.textContent = item.comment;
 
     row.appendChild(meta);
-    row.appendChild(commentDiv);
+    row.appendChild(bubble);
     messageListEl.appendChild(row);
 
     // 最新20件のみDOM上に保持する
-    while (messageListEl.children.length > 20) {
-      messageListEl.removeChild(messageListEl.firstElementChild);
+    while (messageListEl.querySelectorAll('.message-row').length > 20) {
+      const firstRow = messageListEl.querySelector('.message-row');
+      if (firstRow) messageListEl.removeChild(firstRow);
     }
 
     messageListEl.scrollTop = messageListEl.scrollHeight;
+
+    // 自分以外のリアルタイム新着メッセージなら通知する
+    if (options.notify && !isMine) {
+      playNotificationSound();
+      if (document.hidden) {
+        unreadCount += 1;
+        document.title = `(${unreadCount}) ${baseTitle}`;
+        sendDesktopNotification(item);
+      }
+    }
   }
 
   function renderInitialMessages(items) {
     messageListEl.innerHTML = '';
     renderedIds.clear();
-    if (!Array.isArray(items)) return;
+    if (!Array.isArray(items) || items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'まだメッセージはありません。最初のひとことを送ってみましょう！';
+      messageListEl.appendChild(empty);
+      return;
+    }
     for (const item of items) {
-      appendMessage(item);
+      appendMessage(item, { notify: false });
     }
   }
 
@@ -93,17 +226,18 @@
 
   function joinRoom() {
     clearError();
-    connectionStatusEl.textContent = '入室処理中...';
+    setStatus('connecting', '入室処理中...');
     socket.emit('chat:join', { roomId }, (res) => {
       if (!res || !res.ok) {
         isJoined = false;
         chatAreaEl.style.display = 'none';
         if (res && res.reason === 'FULL') {
-          connectionStatusEl.textContent = '満席のため待機中';
-          fullMessageEl.textContent = res.message || `現在満席（最大${maxMembers}名）のため入室できません。`;
+          setStatus('error', '満席のため待機中');
+          fullMessageEl.textContent =
+            res.message || `現在満席（最大${maxMembers}名）のため入室できません。`;
           fullPanelEl.style.display = 'block';
         } else {
-          connectionStatusEl.textContent = '入室エラー';
+          setStatus('error', '入室エラー');
           fullPanelEl.style.display = 'none';
           showError((res && res.message) || '入室に失敗しました。');
         }
@@ -112,9 +246,9 @@
 
       isJoined = true;
       fullPanelEl.style.display = 'none';
-      chatAreaEl.style.display = 'block';
+      chatAreaEl.style.display = 'flex';
       sendBtnEl.disabled = false;
-      connectionStatusEl.textContent = `接続中（ルーム: ${res.roomId}）`;
+      setStatus('connected', '接続中');
       updatePresence(res.memberCount, res.maxMembers);
       renderInitialMessages(res.messages);
     });
@@ -127,13 +261,13 @@
   socket.on('disconnect', () => {
     isJoined = false;
     sendBtnEl.disabled = true;
-    connectionStatusEl.textContent = 'サーバーとの接続が切れました。再接続を試みています...';
+    setStatus('error', '切断・再接続中...');
   });
 
   socket.on('connect_error', () => {
     isJoined = false;
     sendBtnEl.disabled = true;
-    connectionStatusEl.textContent = '接続エラーが発生しました。再接続を試みています...';
+    setStatus('error', '接続エラー・再試行中...');
   });
 
   socket.on('chat:presence', (payload) => {
@@ -144,7 +278,26 @@
   socket.on('chat:message', (payload) => {
     if (!isJoined || !payload || !payload.item) return;
     if (payload.item.room_id !== roomId) return;
-    appendMessage(payload.item);
+    appendMessage(payload.item, { notify: true });
+  });
+
+  soundToggleBtn.addEventListener('click', () => {
+    soundEnabled = !soundEnabled;
+    localStorage.setItem('chat_sound_enabled', String(soundEnabled));
+    updateSoundButtonUI();
+    if (soundEnabled) {
+      playNotificationSound();
+    }
+  });
+
+  desktopNotifyBtn.addEventListener('click', async () => {
+    if (!('Notification' in window)) return;
+    if (Notification.permission === 'default') {
+      await Notification.requestPermission();
+      updateDesktopNotifyUI();
+    } else if (Notification.permission === 'denied') {
+      showError('ブラウザの設定から通知がブロックされています。アドレスバー左のアイコンから許可に変更できます。');
+    }
   });
 
   retryJoinBtn.addEventListener('click', () => {
@@ -155,6 +308,16 @@
     }
   });
 
+  commentInputEl.addEventListener('input', updateCharCounter);
+
+  // Ctrl+Enter / Cmd+Enter で送信
+  commentInputEl.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      chatFormEl.requestSubmit();
+    }
+  });
+
   chatFormEl.addEventListener('submit', (e) => {
     e.preventDefault();
     if (!isJoined || isSending) return;
@@ -162,6 +325,8 @@
     clearError();
     const username = usernameInputEl.value;
     const comment = commentInputEl.value;
+
+    localStorage.setItem('chat_username', username.trim());
 
     isSending = true;
     sendBtnEl.disabled = true;
@@ -176,9 +341,11 @@
       }
 
       if (res.item) {
-        appendMessage(res.item);
+        mySentIds.add(res.item.id);
+        appendMessage(res.item, { notify: false });
       }
       commentInputEl.value = '';
+      updateCharCounter();
       commentInputEl.focus();
     });
   });
