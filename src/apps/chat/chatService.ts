@@ -23,6 +23,13 @@ function countCodePoints(str: string): number {
   return Array.from(str).length;
 }
 
+function sanitizeDisplayName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'ゲスト';
+  const trimmed = raw.trim();
+  if (!trimmed) return 'ゲスト';
+  return Array.from(trimmed).slice(0, 20).join('');
+}
+
 function validateMessageInput(
   payload: unknown
 ): { ok: true; username: string; comment: string } | { ok: false; message: string } {
@@ -102,6 +109,42 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
     void handleShutdown().finally(() => process.exit(0));
   });
 
+  // 共通の退室処理
+  async function performLeaveRoom(socket: Socket): Promise<void> {
+    const prevRoomId = socket.data.joinedRoomId as string | undefined;
+    const prevUsername = (socket.data.username as string | undefined) || 'ゲスト';
+
+    socket.data.joinedRoomId = undefined;
+    socket.data.joinToken = undefined;
+
+    if (prevRoomId) {
+      await socket.leave(prevRoomId);
+    }
+
+    const leftRoomId = await leaveRoom(socket.id);
+    const targetRoomId = leftRoomId || prevRoomId;
+    if (targetRoomId) {
+      const memberCount = await getRoomMemberCount(targetRoomId);
+      io.to(targetRoomId).emit('chat:presence', {
+        roomId: targetRoomId,
+        memberCount,
+        maxMembers: MAX_ROOM_MEMBERS,
+      });
+      io.to(targetRoomId).emit('chat:system', {
+        roomId: targetRoomId,
+        type: 'leave',
+        text: `${prevUsername}さんが退出しました`,
+        createdAt: new Date().toISOString(),
+      });
+      socket.to(targetRoomId).emit('chat:typing', {
+        roomId: targetRoomId,
+        socketId: socket.id,
+        username: prevUsername,
+        isTyping: false,
+      });
+    }
+  }
+
   io.on('connection', (socket: Socket) => {
     console.log(`chat connected: ${socket.id} (instance=${INSTANCE_ID})`);
 
@@ -113,11 +156,8 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
         ack?: (res: Record<string, unknown>) => void
       ) => {
         try {
-          const rawRoomId =
-            payload && typeof payload === 'object'
-              ? (payload as Record<string, unknown>).roomId
-              : undefined;
-          const roomId = normalizeRoomId(rawRoomId);
+          const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+          const roomId = normalizeRoomId(obj.roomId);
           if (!roomId) {
             ack?.({
               ok: false,
@@ -127,17 +167,11 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
             return;
           }
 
-          // すでに別ルームに入室済みなら一度退出する
-          const prevRoomId = socket.data.joinedRoomId as string | undefined;
-          if (prevRoomId && prevRoomId !== roomId) {
-            await socket.leave(prevRoomId);
-            await leaveRoom(socket.id);
-            const prevCount = await getRoomMemberCount(prevRoomId);
-            io.to(prevRoomId).emit('chat:presence', {
-              roomId: prevRoomId,
-              memberCount: prevCount,
-              maxMembers: MAX_ROOM_MEMBERS,
-            });
+          const displayName = sanitizeDisplayName(obj.username);
+
+          // すでにいずれかのルームに入室済みなら一度退出する
+          if (socket.data.joinedRoomId) {
+            await performLeaveRoom(socket);
           }
 
           const joinResult = await tryJoinRoomWithLock(socket.id, roomId, INSTANCE_ID);
@@ -153,6 +187,7 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
           await socket.join(roomId);
           socket.data.joinedRoomId = roomId;
           socket.data.joinToken = joinResult.joinToken;
+          socket.data.username = displayName;
 
           const messages: ChatMessage[] = await getRecentChatMessagesAsc(roomId, 20);
 
@@ -170,6 +205,14 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
             memberCount: joinResult.memberCount,
             maxMembers: MAX_ROOM_MEMBERS,
           });
+
+          // 入室システムメッセージを全員に通知
+          io.to(roomId).emit('chat:system', {
+            roomId,
+            type: 'join',
+            text: `${displayName}さんが入室しました`,
+            createdAt: new Date().toISOString(),
+          });
         } catch (err) {
           console.error('chat:join エラー:', err);
           ack?.({
@@ -180,6 +223,38 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
         }
       }
     );
+
+    // 明示的な退室ボタン要求
+    socket.on(
+      'chat:leave',
+      async (ack?: (res: Record<string, unknown>) => void) => {
+        try {
+          await performLeaveRoom(socket);
+          ack?.({ ok: true });
+        } catch (err) {
+          console.error('chat:leave エラー:', err);
+          ack?.({ ok: false, message: '退室処理に失敗しました。' });
+        }
+      }
+    );
+
+    // タイピング中通知
+    socket.on('chat:typing', (payload: unknown) => {
+      const roomId = socket.data.joinedRoomId as string | undefined;
+      if (!roomId || !socket.rooms.has(roomId)) return;
+
+      const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+      const isTyping = Boolean(obj.isTyping);
+      const displayName = sanitizeDisplayName(obj.username ?? socket.data.username);
+      socket.data.username = displayName;
+
+      socket.to(roomId).emit('chat:typing', {
+        roomId,
+        socketId: socket.id,
+        username: displayName,
+        isTyping,
+      });
+    });
 
     // メッセージ投稿要求
     socket.on(
@@ -204,6 +279,8 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
             return;
           }
 
+          socket.data.username = validation.username;
+
           const savedItem = await createChatMessage(
             roomId,
             validation.username,
@@ -213,6 +290,14 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
           if (savedItem.id > lastBroadcastId) {
             lastBroadcastId = savedItem.id;
           }
+
+          // 送信完了したらタイピング表示を解除
+          socket.to(roomId).emit('chat:typing', {
+            roomId,
+            socketId: socket.id,
+            username: validation.username,
+            isTyping: false,
+          });
 
           // 同一インスタンス内の参加者（送信者本人を含む）へ即時配信
           io.to(roomId).emit('chat:message', { item: savedItem });
@@ -243,15 +328,7 @@ export function initChatSocket(httpServer: HttpServer): SocketIOServer {
     socket.on('disconnect', async (reason) => {
       console.log(`chat disconnected: ${socket.id} (${reason})`);
       try {
-        const leftRoomId = await leaveRoom(socket.id);
-        if (leftRoomId) {
-          const memberCount = await getRoomMemberCount(leftRoomId);
-          io.to(leftRoomId).emit('chat:presence', {
-            roomId: leftRoomId,
-            memberCount,
-            maxMembers: MAX_ROOM_MEMBERS,
-          });
-        }
+        await performLeaveRoom(socket);
       } catch (err) {
         console.error('disconnect 時の席解放エラー:', err);
       }
